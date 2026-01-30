@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Test Client</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/7.0.0/signalr.min.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+        h1 { color: #333; text-align: center; }
+        .section { margin-bottom: 20px; padding: 20px; border: 1px solid #ddd; border-radius: 8px; background: white; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .section h2 { margin-top: 0; color: #555; font-size: 1.2em; border-bottom: 1px solid #eee; padding-bottom: 10px; }
+        input, button { margin: 5px; padding: 10px 15px; border-radius: 5px; border: 1px solid #ddd; }
+        input { width: 200px; }
+        button { background: #007bff; color: white; cursor: pointer; border: none; }
+        button:hover { background: #0056b3; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        #messages { height: 350px; overflow-y: auto; border: 1px solid #ddd; padding: 15px; border-radius: 5px; background: #fafafa; }
+        .message { margin: 8px 0; padding: 10px 15px; background: white; border-radius: 8px; border-left: 3px solid #007bff; }
+        .system { border-left-color: #888; color: #666; font-style: italic; }
+        .error { border-left-color: #dc3545; color: #dc3545; }
+        .success { border-left-color: #28a745; color: #28a745; }
+        .status { display: inline-block; padding: 3px 10px; border-radius: 15px; font-size: 0.85em; }
+        .status.connected { background: #d4edda; color: #155724; }
+        .status.disconnected { background: #f8d7da; color: #721c24; }
+        .status.authenticated { background: #d1ecf1; color: #0c5460; }
+        .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+        .flex-grow { flex-grow: 1; }
+        .timestamp { color: #999; font-size: 0.8em; }
+    </style>
+</head>
+<body>
+    <h1>Real-Time Chat Test Client</h1>
+    
+    <div class="section">
+        <h2>1. Authentication</h2>
+        <div class="row">
+            <input type="text" id="username" placeholder="Username" value="testuser">
+            <input type="email" id="email" placeholder="Email" value="test@example.com">
+            <input type="password" id="password" placeholder="Password" value="Password123!">
+        </div>
+        <div class="row">
+            <button onclick="register()">Register</button>
+            <button onclick="login()">Login</button>
+            <span>Status: <span id="authStatus" class="status disconnected">Not authenticated</span></span>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>2. SignalR Connection</h2>
+        <div class="row">
+            <button onclick="connect()" id="connectBtn">Connect to Hub</button>
+            <button onclick="disconnect()" id="disconnectBtn" disabled>Disconnect</button>
+            <span>Connection: <span id="status" class="status disconnected">Disconnected</span></span>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>3. Groups</h2>
+        <div class="row">
+            <input type="text" id="groupName" placeholder="Group Name" value="Test Group">
+            <button onclick="createGroup()">Create Group</button>
+        </div>
+        <div class="row">
+            <input type="text" id="groupId" placeholder="Group ID" class="flex-grow">
+            <button onclick="joinGroup()">Join</button>
+            <button onclick="leaveGroup()">Leave</button>
+            <button onclick="loadMessages()">Load Messages</button>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>4. Messaging</h2>
+        <div class="row">
+            <input type="text" id="messageContent" placeholder="Type a message..." class="flex-grow" onkeypress="handleKeyPress(event)">
+            <button onclick="sendMessage()">Send</button>
+            <button onclick="startTyping()">Typing...</button>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>Chat Messages</h2>
+        <div id="messages"></div>
+    </div>
+
+    <script>
+        const API_URL = 'http://localhost:5000';
+        let accessToken = null;
+        let connection = null;
+        let currentUserId = null;
+        let currentUsername = null;
+
+        function log(message, type = 'info') {
+            const messagesDiv = document.getElementById('messages');
+            const msgElement = document.createElement('div');
+            msgElement.className = `message ${type}`;
+            const time = new Date().toLocaleTimeString();
+            msgElement.innerHTML = `<span class="timestamp">[${time}]</span> ${message}`;
+            messagesDiv.appendChild(msgElement);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        async function register() {
+            try {
+                const response = await fetch(`${API_URL}/api/auth/register`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        username: document.getElementById('username').value,
+                        email: document.getElementById('email').value,
+                        password: document.getElementById('password').value
+                    })
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    accessToken = data.accessToken;
+                    currentUserId = data.userId;
+                    currentUsername = data.username;
+                    document.getElementById('authStatus').textContent = `${data.username}`;
+                    document.getElementById('authStatus').className = 'status authenticated';
+                    log(`Registered successfully as <strong>${data.username}</strong>`, 'success');
+                } else {
+                    const error = await response.json();
+                    log(`Registration failed: ${error.message}`, 'error');
+                }
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function login() {
+            try {
+                const response = await fetch(`${API_URL}/api/auth/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        usernameOrEmail: document.getElementById('username').value || document.getElementById('email').value,
+                        password: document.getElementById('password').value
+                    })
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    accessToken = data.accessToken;
+                    currentUserId = data.userId;
+                    currentUsername = data.username;
+                    document.getElementById('authStatus').textContent = `${data.username}`;
+                    document.getElementById('authStatus').className = 'status authenticated';
+                    log(`Logged in as <strong>${data.username}</strong>`, 'success');
+                } else {
+                    const error = await response.json();
+                    log(`Login failed: ${error.message}`, 'error');
+                }
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function connect() {
+            if (!accessToken) {
+                log('Please login first', 'error');
+                return;
+            }
+
+            connection = new signalR.HubConnectionBuilder()
+                .withUrl(`${API_URL}/hubs/chat?access_token=${accessToken}`)
+                .withAutomaticReconnect()
+                .configureLogging(signalR.LogLevel.Information)
+                .build();
+
+            // Event handlers
+            connection.on("ReceiveMessage", (message) => {
+                const isMine = message.sender.id === currentUserId;
+                log(`<strong>${message.sender.displayName || message.sender.username}:</strong> ${message.content}`, isMine ? 'success' : 'info');
+            });
+
+            connection.on("UserJoinedGroup", (data) => {
+                log(`<strong>${data.member.user.username}</strong> joined the group`, 'system');
+            });
+
+            connection.on("UserLeftGroup", (data) => {
+                log(`User left the group`, 'system');
+            });
+
+            connection.on("UserTyping", (data) => {
+                log(`${data.username} is typing...`, 'system');
+            });
+
+            connection.on("UserStoppedTyping", (data) => {
+                // Could clear typing indicator UI here
+            });
+
+            connection.on("UserStatusChanged", (data) => {
+                log(`User status changed to ${data.status === 1 ? 'Online' : 'Offline'}`, 'system');
+            });
+
+            connection.on("OnlineUsers", (users) => {
+                log(`${users.length} user(s) currently online`, 'system');
+            });
+
+            connection.on("MessageDeleted", (data) => {
+                log(`Message deleted`, 'system');
+            });
+
+            connection.on("MessageEdited", (message) => {
+                log(`Message edited: ${message.content}`, 'system');
+            });
+
+            connection.on("ReactionAdded", (data) => {
+                log(`Reaction ${data.emoji} added to message`, 'system');
+            });
+
+            connection.on("Error", (error) => {
+                log(`Hub Error: ${error.message}`, 'error');
+            });
+
+            connection.onclose(() => {
+                document.getElementById('status').textContent = 'Disconnected';
+                document.getElementById('status').className = 'status disconnected';
+                document.getElementById('connectBtn').disabled = false;
+                document.getElementById('disconnectBtn').disabled = true;
+            });
+
+            connection.onreconnecting(() => {
+                document.getElementById('status').textContent = 'Reconnecting...';
+            });
+
+            connection.onreconnected(() => {
+                document.getElementById('status').textContent = 'Connected';
+                document.getElementById('status').className = 'status connected';
+            });
+
+            try {
+                await connection.start();
+                document.getElementById('status').textContent = 'Connected';
+                document.getElementById('status').className = 'status connected';
+                document.getElementById('connectBtn').disabled = true;
+                document.getElementById('disconnectBtn').disabled = false;
+                log('Connected to SignalR hub', 'success');
+            } catch (err) {
+                log(`Connection error: ${err.message}`, 'error');
+            }
+        }
+
+        async function disconnect() {
+            if (connection) {
+                await connection.stop();
+                document.getElementById('status').textContent = 'Disconnected';
+                document.getElementById('status').className = 'status disconnected';
+                document.getElementById('connectBtn').disabled = false;
+                document.getElementById('disconnectBtn').disabled = true;
+                log('Disconnected from hub', 'system');
+            }
+        }
+
+        async function createGroup() {
+            try {
+                const response = await fetch(`${API_URL}/api/groups`, {
+                    method: 'POST',
+                    headers: { 
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${accessToken}`
+                    },
+                    body: JSON.stringify({
+                        name: document.getElementById('groupName').value,
+                        type: 0 // Public
+                    })
+                });
+                
+                if (response.ok) {
+                    const group = await response.json();
+                    document.getElementById('groupId').value = group.id;
+                    log(`Created group: <strong>${group.name}</strong> (ID: ${group.id})`, 'success');
+                } else {
+                    const error = await response.json();
+                    log(`Failed to create group: ${error.message}`, 'error');
+                }
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function joinGroup() {
+            const groupId = document.getElementById('groupId').value;
+            if (!groupId || !connection) {
+                log('Please enter a group ID and connect first', 'error');
+                return;
+            }
+            
+            try {
+                await connection.invoke("JoinGroup", groupId);
+                log(`Requested to join group ${groupId}`, 'system');
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function leaveGroup() {
+            const groupId = document.getElementById('groupId').value;
+            if (!groupId || !connection) return;
+            
+            try {
+                await connection.invoke("LeaveGroup", groupId);
+                log(`Left group`, 'system');
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function loadMessages() {
+            const groupId = document.getElementById('groupId').value;
+            if (!groupId) {
+                log('Please enter a group ID', 'error');
+                return;
+            }
+            
+            try {
+                const response = await fetch(`${API_URL}/api/groups/${groupId}/messages?take=20`, {
+                    headers: { 'Authorization': `Bearer ${accessToken}` }
+                });
+                
+                if (response.ok) {
+                    const messages = await response.json();
+                    log(`Loaded ${messages.length} messages`, 'system');
+                    messages.reverse().forEach(m => {
+                        const isMine = m.sender.id === currentUserId;
+                        log(`<strong>${m.sender.displayName || m.sender.username}:</strong> ${m.content}`, isMine ? 'success' : 'info');
+                    });
+                } else {
+                    const error = await response.json();
+                    log(`Failed to load messages: ${error.message}`, 'error');
+                }
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function sendMessage() {
+            const groupId = document.getElementById('groupId').value;
+            const content = document.getElementById('messageContent').value;
+            
+            if (!groupId || !content || !connection) {
+                log('Please enter a group ID, message, and ensure you are connected', 'error');
+                return;
+            }
+            
+            try {
+                await connection.invoke("SendMessage", groupId, { content, type: 0 });
+                document.getElementById('messageContent').value = '';
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        async function startTyping() {
+            const groupId = document.getElementById('groupId').value;
+            if (!groupId || !connection) return;
+            
+            try {
+                await connection.invoke("StartTyping", groupId);
+                setTimeout(async () => {
+                    await connection.invoke("StopTyping", groupId);
+                }, 3000);
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        function handleKeyPress(event) {
+            if (event.key === 'Enter') {
+                sendMessage();
+            }
+        }
+
+        // Auto-focus on username field
+        document.getElementById('username').focus();
+    </script>
+</body>
+</html>
